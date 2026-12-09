@@ -148,6 +148,11 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "创建暂存目录失败: "+err.Error())
 		return
 	}
+	// MkdirTemp 强制 0700，换上去后宿主用户读不了，统一放开到 0755
+	if err := os.Chmod(staging, 0o755); err != nil {
+		writeErr(w, http.StatusInternalServerError, "设置暂存目录权限失败: "+err.Error())
+		return
+	}
 	defer os.RemoveAll(staging) // 成功 rename 后此处为空操作
 
 	if err := extractTarGz(r.Body, staging, limit); err != nil {
