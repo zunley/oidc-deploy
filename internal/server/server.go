@@ -1,11 +1,5 @@
-// oidc-deploy：GitHub Actions 制品部署端点。
-//
-// 流程：Actions 构建产物打包成 tar.gz，向 GitHub 申请 OIDC JWT（audience=部署服务主机名），
-// 二者一起 POST 过来；本服务用 go-oidc 验签并校验 claims 白名单后，
-// 按 token 的 repository claim 查 deploy.yml 路由落点，解压到对应目录（staging → 整体替换）。
-//
-// 全程无长期密钥：GitHub 仓库里不存任何 SSH 密钥/口令，本机不暴露 SSH。
-package main
+// Package server 是 HTTP 编排层：验票 → 路由落点 → 策略 → 防重放 → 解压落盘 → hook。
+package server
 
 import (
 	"context"
@@ -14,18 +8,25 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/zunley/oidc-deploy/internal/auth"
+	"github.com/zunley/oidc-deploy/internal/config"
+	"github.com/zunley/oidc-deploy/internal/deploy"
 )
 
+// TokenVerifier 验票接口（auth.Verifier 实现；测试可注入桩）。
+type TokenVerifier interface {
+	Verify(ctx context.Context, raw string) (*auth.Claims, error)
+}
+
 type Server struct {
-	cfg     *Config
-	ver     *TokenVerifier
-	replay  *replayCache
+	cfg     *config.Config
+	ver     TokenVerifier
+	replay  *auth.ReplayCache
 	started time.Time
 
 	// deployMu 串行化「原子替换 + hook」段：同一落点并发部署时上传可并行，
@@ -33,48 +34,16 @@ type Server struct {
 	deployMu sync.Mutex
 }
 
-func main() {
-	cfgPath := envOr("CONFIG", "deploy.yml")
-	cfg, err := LoadConfig(cfgPath)
-	if err != nil {
-		log.Fatalf("加载配置失败 %s: %v", cfgPath, err)
-	}
-	if v := os.Getenv("LISTEN"); v != "" {
-		cfg.Listen = v
-	}
-
-	ctx := context.Background()
-	srv := &Server{
+func New(cfg *config.Config, ver TokenVerifier) *Server {
+	return &Server{
 		cfg:     cfg,
-		ver:     NewTokenVerifier(ctx, cfg),
-		replay:  newReplayCache(10 * time.Minute),
+		ver:     ver,
+		replay:  auth.NewReplayCache(10 * time.Minute),
 		started: time.Now(),
-	}
-
-	httpSrv := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           srv.routes(),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		// 不设 Read/WriteTimeout：制品上传可能很大、hook 可能很慢
-	}
-
-	go func() {
-		stop := make(chan os.Signal, 1)
-		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
-		<-stop
-		shutdownCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(shutdownCtx)
-	}()
-
-	log.Printf("oidc-deploy 监听 %s（audience=%s，repos=%d）", cfg.Listen, cfg.Audience, len(cfg.Targets))
-	if err := httpSrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
 	}
 }
 
-func (s *Server) routes() http.Handler {
+func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/deploy", s.handleDeploy)
@@ -118,15 +87,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 多落点规则时按 ref 取第一条命中的
-	var t Target
-	matched := false
-	for _, rule := range rules {
-		if matchAny(rule.Refs, string(claims.Ref)) {
-			t = rule
-			matched = true
-			break
-		}
-	}
+	t, matched := rules.MatchRef(string(claims.Ref))
 	if !matched {
 		log.Printf("策略拒绝 repo=%s ref=%s run=%s err=ref 不在白名单", repo, claims.Ref, claims.RunID)
 		writeErr(w, http.StatusForbidden, "ref 不在白名单: "+string(claims.Ref))
@@ -143,7 +104,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	// 4. 重放防护
 	if string(claims.RunID) == "" {
 		log.Printf("警告: token 无 run_id，跳过重放缓存 repo=%s", repo)
-	} else if !s.replay.allow(replayKey(claims)) {
+	} else if !s.replay.Allow(claims.ReplayKey()) {
 		writeErr(w, http.StatusConflict, "该 run 的 token 已使用过（疑似重放）")
 		return
 	}
@@ -172,7 +133,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.RemoveAll(staging) // 成功 rename 后此处为空操作
 
-	if err := extractTarGz(r.Body, staging, limit); err != nil {
+	if err := deploy.ExtractTarGz(r.Body, staging, limit); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeErr(w, http.StatusRequestEntityTooLarge, "制品超过体积上限")
@@ -185,7 +146,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	// 7. 原子替换（互斥，防同落点并发换盘）
 	s.deployMu.Lock()
 	defer s.deployMu.Unlock()
-	if err := swapInto(t.Target, staging); err != nil {
+	if err := deploy.SwapInto(t.Target, staging); err != nil {
 		writeErr(w, http.StatusInternalServerError, "落盘失败: "+err.Error())
 		return
 	}
@@ -193,7 +154,14 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	// 8. 钩子（可选）
 	hookOut := ""
 	if t.Hook != "" {
-		out, err := runHook(r.Context(), repo, t, claims)
+		env := []string{
+			"DEPLOY_REPOSITORY=" + repo,
+			"DEPLOY_REF=" + string(claims.Ref),
+			"DEPLOY_SHA=" + string(claims.SHA),
+			"DEPLOY_RUN_ID=" + string(claims.RunID),
+			"DEPLOY_TARGET=" + t.Target,
+		}
+		out, err := deploy.RunHook(r.Context(), t.Hook, t.Target, env)
 		if err != nil {
 			log.Printf("部署完成但 hook 失败 repo=%s ref=%s sha=%s err=%v",
 				repo, claims.Ref, claims.SHA, err)
@@ -219,8 +187,8 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 // authorize claims 策略校验（repository/ref 已在路由阶段校验）。
-func authorize(t Target, c *Claims) error {
-	if t.Workflow != "" && !globMatch(t.Workflow, string(c.JobWorkflowRef)) {
+func authorize(t config.Target, c *auth.Claims) error {
+	if t.Workflow != "" && !config.GlobMatch(t.Workflow, string(c.JobWorkflowRef)) {
 		return errors.New("workflow 不在白名单：" + string(c.JobWorkflowRef))
 	}
 	if !contains(t.Events, string(c.EventType)) {
@@ -239,9 +207,9 @@ func contains(list []string, s string) bool {
 }
 
 func bearer(r *http.Request) (string, bool) {
-	auth := r.Header.Get("Authorization")
-	if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
-		return strings.TrimSpace(auth[7:]), true
+	authz := r.Header.Get("Authorization")
+	if len(authz) > 7 && strings.EqualFold(authz[:7], "bearer ") {
+		return strings.TrimSpace(authz[7:]), true
 	}
 	return "", false
 }
@@ -261,11 +229,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
-}
-
-func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
 }

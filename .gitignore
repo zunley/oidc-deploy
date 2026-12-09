@@ -1,5 +1,5 @@
 # 本机真实配置/产物不入库
-/deploy.yml
+/docker/deploy.yml
 /oidc-deploy
 /dist/
 /*.tgz

@@ -1,9 +1,10 @@
 services:
   oidc-deploy:
     build:
-      context: .
-      network: host          # 构建期走宿主本地代理（127.0.0.1）时必需
-      args:                  # 从宿主环境透传，未设置则直连
+      context: ..                # 构建上下文为仓库根
+      dockerfile: docker/Dockerfile
+      network: host              # 构建期走宿主本地代理（127.0.0.1）时必需
+      args:                      # 从宿主环境透传，未设置则直连
         - http_proxy
         - https_proxy
         - no_proxy
@@ -12,8 +13,8 @@ services:
         - NO_PROXY
     container_name: oidc-deploy
     restart: unless-stopped
-    network_mode: host       # 127.0.0.1:9105 直听；JWKS 出网同样走宿主代理
-    environment:             # 从宿主环境透传，未设置则直连
+    network_mode: host           # 127.0.0.1:9105 直听；JWKS 出网同样走宿主代理
+    environment:                 # 从宿主环境透传，未设置则直连
       - http_proxy
       - https_proxy
       - no_proxy

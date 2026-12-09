@@ -1,4 +1,4 @@
-module oidc-deploy
+module github.com/zunley/oidc-deploy
 
 go 1.25.0
 

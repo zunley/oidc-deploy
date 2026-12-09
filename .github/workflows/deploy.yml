@@ -41,7 +41,7 @@ jobs:
 
       - name: 构建打包
         run: |
-          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/oidc-deploy .
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/oidc-deploy ./cmd/oidc-deploy
           tar czf dist.tgz -C dist .
           sha256sum dist.tgz
 

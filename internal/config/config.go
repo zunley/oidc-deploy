@@ -1,4 +1,5 @@
-package main
+// Package config 定义 deploy.yml 的 schema、加载校验与落点路由。
+package config
 
 import (
 	"bytes"
@@ -18,7 +19,7 @@ type Target struct {
 	Refs     []string `yaml:"refs"`      // ref 白名单 glob，默认 ["refs/heads/main"]
 	Workflow string   `yaml:"workflow"`  // job_workflow_ref 白名单 glob，可选
 	Events   []string `yaml:"events"`    // event_name 白名单，默认 push/workflow_dispatch/release
-	Hook     string   `yaml:"hook"`      // 落盘后执行的 shell 命令（cwd=目标目录），可选
+	Hook     string   `yaml:"hook"`      // 落盘后执行的 shell 命令（cwd=落点目录），可选
 	MaxBytes int64    `yaml:"max_bytes"` // 本落点上传上限，0 = 用全局 max_bytes
 }
 
@@ -28,18 +29,41 @@ type TargetList []Target
 func (l *TargetList) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind == yaml.MappingNode {
 		var t Target
-		if err := node.Decode(&t); err != nil {
+		if err := decodeStrict(node, &t); err != nil {
 			return err
 		}
 		*l = TargetList{t}
 		return nil
 	}
 	var list []Target
-	if err := node.Decode(&list); err != nil {
+	if err := decodeStrict(node, &list); err != nil {
 		return err
 	}
 	*l = TargetList(list)
 	return nil
+}
+
+// decodeStrict 带 KnownFields 的节点解码（node.Decode 会丢失外层的严格模式）。
+func decodeStrict(node *yaml.Node, v any) error {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	if err := enc.Encode(node); err != nil {
+		return err
+	}
+	_ = enc.Close()
+	dec := yaml.NewDecoder(&buf)
+	dec.KnownFields(true)
+	return dec.Decode(v)
+}
+
+// MatchRef 返回第一条 ref 命中的落点规则。
+func (l TargetList) MatchRef(ref string) (Target, bool) {
+	for _, t := range l {
+		if MatchAny(t.Refs, ref) {
+			return t, true
+		}
+	}
+	return Target{}, false
 }
 
 // Config 服务全局配置（deploy.yml）。
@@ -54,8 +78,8 @@ type Config struct {
 
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
-// LoadConfig 读取并校验配置；字符串字段支持 ${ENV} 展开。
-func LoadConfig(path string) (*Config, error) {
+// Load 读取并校验配置；字符串字段支持 ${ENV} 展开。
+func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -112,8 +136,8 @@ func expandEnv(s string) string {
 	return os.Expand(s, os.Getenv)
 }
 
-// globMatch 极简 glob：`*` 匹配非 / 字符，`**` 匹配任意字符，`?` 匹配单个非 / 字符。
-func globMatch(pattern, s string) bool {
+// GlobMatch 极简 glob：`*` 匹配非 / 字符，`**` 匹配任意字符，`?` 匹配单个非 / 字符。
+func GlobMatch(pattern, s string) bool {
 	var b strings.Builder
 	b.WriteString("^")
 	for i := 0; i < len(pattern); i++ {
@@ -139,9 +163,10 @@ func globMatch(pattern, s string) bool {
 	return re.MatchString(s)
 }
 
-func matchAny(patterns []string, s string) bool {
+// MatchAny 任一 pattern 命中即 true。
+func MatchAny(patterns []string, s string) bool {
 	for _, p := range patterns {
-		if globMatch(p, s) {
+		if GlobMatch(p, s) {
 			return true
 		}
 	}

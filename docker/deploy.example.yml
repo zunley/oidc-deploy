@@ -1,4 +1,4 @@
-# 复制为 deploy.yml 后修改（deploy.yml 不入库，含本机真实路径）。
+# 复制为 docker/deploy.yml 后修改（deploy.yml 不入库，含本机真实路径）。
 # 字符串字段支持 ${ENV} 环境变量展开。
 
 listen: "0.0.0.0:9105"
