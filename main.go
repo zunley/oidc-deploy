@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -26,6 +27,10 @@ type Server struct {
 	ver     *TokenVerifier
 	replay  *replayCache
 	started time.Time
+
+	// deployMu 串行化「原子替换 + hook」段：同一目标并发部署时上传可并行，
+	// 但换盘是 rename 竞态区，必须互斥
+	deployMu sync.Mutex
 }
 
 func main() {
@@ -165,7 +170,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 6. 原子替换
+	// 6. 原子替换（互斥，防同目标并发换盘）
+	s.deployMu.Lock()
+	defer s.deployMu.Unlock()
 	if err := swapInto(t.Target, staging); err != nil {
 		writeErr(w, http.StatusInternalServerError, "落盘失败: "+err.Error())
 		return
