@@ -40,8 +40,8 @@ GET /healthz    # 存活探针，无鉴权
 
 ## workflow 与 Action
 
-**Action（推荐用法）**：部署逻辑已封装为 composite action（根目录 `action.yml`），
-其他仓库部署只需两步——授权 + 一行调用：
+**Action（推荐用法）**：「推送」这一步已封装为 composite action（根目录 `action.yml`），
+构建和打包由调用方自己完成，调用时只给**目标名 + 打包好的文件**：
 
 ```yaml
 permissions:
@@ -52,14 +52,15 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - ...构建产出 dist/...
+      - ...构建...
+      - ...打包，产出 xxx.tgz...
       - uses: zunley/oidc-deploy@v1
         with:
           target: <deploy.yml 里的目标名>
-          path: dist            # 目录自动打包；或 file: xxx.tgz 指定现成 tar.gz
+          file: xxx.tgz
 ```
 
-inputs：`target`（必填）、`path`/`file`（二选一）、`audience`/`url`（有默认值）。
+inputs：`target`、`file`（两个必填）；`url`/`audience`（有默认值，一般不用填）。
 稳定引用用 `@v1` tag（随主版本更新移动），调试新特性用 `@main`。
 
 **本仓库自身 workflow**：`.github/workflows/deploy.yml` 是自用示例：

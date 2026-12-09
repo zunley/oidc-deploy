@@ -50,10 +50,11 @@ jobs:
           path: dist.tgz
           retention-days: 30
 
-      # 封装成 action 了：打包 + 申请 OIDC 通行证 + 上传，一步完成。
+      # 封装成 action：只负责「推送」（申请 OIDC 通行证 + 上传）。
+      # 构建打包在上面自己做，这里给目标名 + 打包好的文件即可。
       # 其他仓库同样用法：uses: zunley/oidc-deploy@v1（本仓库内用 ./）
       - name: 部署到本机
         uses: ./
         with:
           target: oidc
-          path: dist
+          file: dist.tgz

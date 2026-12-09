@@ -1,58 +1,48 @@
 name: oidc-deploy
 description: |
-  经 GitHub OIDC 验票把制品部署到 oidc.merore.com 部署端点（零长期密钥、不开 SSH）。
+  把打包好的制品经 GitHub OIDC 验票推送到部署端点（零长期密钥、不开 SSH）。
+  只封装「推送」这一步，构建和打包由调用方自己完成。
   用法（仓库需授予 id-token: write）：
     - uses: zunley/oidc-deploy@v1
       with:
         target: <deploy.yml 里的目标名>
-        path: dist          # 目录自动打包上传；或用 file 指定现成的 tar.gz
+        file: dist.tgz
 inputs:
   target:
     description: deploy.yml 里的目标名（POST /deploy/<target>）
     required: true
-  path:
-    description: 要打包成 tar.gz 并部署的目录（与 file 二选一）
-    required: false
   file:
-    description: 已打包好的 tar.gz 制品（与 path 二选一）
-    required: false
-  audience:
-    description: OIDC token 的 audience，须与服务端 deploy.yml 一致
-    required: false
-    default: oidc.merore.com
+    description: 打包好的制品（tar.gz）
+    required: true
   url:
     description: 部署端点地址
     required: false
     default: https://oidc.merore.com
+  audience:
+    description: OIDC token 的 audience，须与服务端 deploy.yml 一致
+    required: false
+    default: oidc.merore.com
 runs:
   using: composite
   steps:
-    - name: 打包并部署
+    - name: 推送制品
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
-        ARCHIVE_IN: ${{ inputs.file }}
-        SRC: ${{ inputs.path }}
-        AUDIENCE: ${{ inputs.audience }}
+        FILE: ${{ inputs.file }}
         ENDPOINT: ${{ inputs.url }}
+        AUDIENCE: ${{ inputs.audience }}
       run: |
         set -euo pipefail
+        [ -f "$FILE" ] || { echo "::error::制品不存在: $FILE"; exit 1; }
 
-        # 1. 制品：现成 tar.gz 或现场打包目录
-        ARCHIVE="$ARCHIVE_IN"
-        if [ -z "$ARCHIVE" ]; then
-          [ -n "$SRC" ] || { echo "::error::path 与 file 至少填一个"; exit 1; }
-          ARCHIVE="$RUNNER_TEMP/oidc-deploy.tgz"
-          tar czf "$ARCHIVE" -C "$SRC" .
-        fi
-
-        # 2. 通行证：GitHub 现签的 OIDC JWT（含仓库/分支/run 信息，5 分钟过期）
+        # 通行证：GitHub 现签的 OIDC JWT（仓库/分支/run 信息都在里面，5 分钟过期）
         TOKEN=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
           "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r .value)
 
-        # 3. 通行证（头部）和制品（请求体）同一个请求送出
+        # 通行证（头部）和制品（请求体）同一个请求送出
         curl -sS --fail-with-body -X POST "$ENDPOINT/deploy/$TARGET" \
           -H "Authorization: Bearer $TOKEN" \
-          --data-binary @"$ARCHIVE"
+          --data-binary @"$FILE"
         echo
         echo "deployed ${GITHUB_SHA:-} (${GITHUB_REF:-})"
