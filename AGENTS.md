@@ -38,9 +38,32 @@ GET /healthz    # 存活探针，无鉴权
 - 健康检查: `curl -s https://oidc.merore.com/healthz`
 - 加新仓库 = `deploy.yml` 加一段 + 目标仓库复制 `.github/workflows/deploy.yml` 改构建步骤
 
-## workflow
-`.github/workflows/deploy.yml` 为自用示例：GitHub 上跑 `vet/test → build → tar →
-申请 OIDC token → POST` 到本机，制品落到 `oidc` 目标（`/srv/deploys/oidc`）。
+## workflow 与 Action
+
+**Action（推荐用法）**：部署逻辑已封装为 composite action（根目录 `action.yml`），
+其他仓库部署只需两步——授权 + 一行调用：
+
+```yaml
+permissions:
+  contents: read
+  id-token: write        # 允许申请 OIDC token
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - ...构建产出 dist/...
+      - uses: zunley/oidc-deploy@v1
+        with:
+          target: <deploy.yml 里的目标名>
+          path: dist            # 目录自动打包；或 file: xxx.tgz 指定现成 tar.gz
+```
+
+inputs：`target`（必填）、`path`/`file`（二选一）、`audience`/`url`（有默认值）。
+稳定引用用 `@v1` tag（随主版本更新移动），调试新特性用 `@main`。
+
+**本仓库自身 workflow**：`.github/workflows/deploy.yml` 是自用示例：
+GitHub 上跑 `vet/test → build → uses: ./ 部署`，制品落到 `oidc` 目标（`/srv/deploys/oidc`）。
 注意 GitHub 只识别仓库根的 `.github/workflows/`：本目录需作为独立 GitHub 仓库，
 或把该文件复制到实际 GitHub 仓库的 `.github/workflows/` 下。
 
