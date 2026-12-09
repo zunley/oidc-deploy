@@ -138,7 +138,11 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 
-	// 5. 解压到目标目录同级暂存目录
+	// 5. 解压到目标目录同级暂存目录（父目录不存在则创建）
+	if err := os.MkdirAll(filepath.Dir(t.Target), 0o755); err != nil {
+		writeErr(w, http.StatusInternalServerError, "创建目标父目录失败: "+err.Error())
+		return
+	}
 	staging, err := os.MkdirTemp(filepath.Dir(t.Target), "."+filepath.Base(t.Target)+".staging-")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "创建暂存目录失败: "+err.Error())
