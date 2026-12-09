@@ -12,28 +12,47 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Target 一个部署目标：哪个仓库、放到哪、允许什么 ref/event、落盘后执行什么钩子。
+// Target 一个部署落点：放到哪、允许什么 ref/workflow/event、落盘后执行什么钩子。
 type Target struct {
-	Repository string   `yaml:"repository"` // 必填，GitHub 仓库 owner/name
-	Target     string   `yaml:"target"`     // 必填，制品解压后的落盘目录（整体替换）
-	Refs       []string `yaml:"refs"`       // ref 白名单 glob，默认 ["refs/heads/main"]
-	Workflow   string   `yaml:"workflow"`   // job_workflow_ref 白名单 glob，可选
-	Events     []string `yaml:"events"`     // event_name 白名单，默认 push/workflow_dispatch/release
-	Hook       string   `yaml:"hook"`       // 落盘后执行的 shell 命令（cwd=目标目录），可选
-	MaxBytes   int64    `yaml:"max_bytes"`  // 本目标上传上限，0 = 用全局 max_bytes
+	Target   string   `yaml:"target"`    // 必填，制品解压后的落盘目录（整体替换）
+	Refs     []string `yaml:"refs"`      // ref 白名单 glob，默认 ["refs/heads/main"]
+	Workflow string   `yaml:"workflow"`  // job_workflow_ref 白名单 glob，可选
+	Events   []string `yaml:"events"`    // event_name 白名单，默认 push/workflow_dispatch/release
+	Hook     string   `yaml:"hook"`      // 落盘后执行的 shell 命令（cwd=目标目录），可选
+	MaxBytes int64    `yaml:"max_bytes"` // 本落点上传上限，0 = 用全局 max_bytes
+}
+
+// TargetList 同一仓库的落点规则：单条写成映射，多条写成列表（按顺序取第一条 ref 命中的）。
+type TargetList []Target
+
+func (l *TargetList) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode {
+		var t Target
+		if err := node.Decode(&t); err != nil {
+			return err
+		}
+		*l = TargetList{t}
+		return nil
+	}
+	var list []Target
+	if err := node.Decode(&list); err != nil {
+		return err
+	}
+	*l = TargetList(list)
+	return nil
 }
 
 // Config 服务全局配置（deploy.yml）。
 type Config struct {
-	Listen   string            `yaml:"listen"`    // 默认 0.0.0.0:9105
-	Issuer   string            `yaml:"issuer"`    // 默认 GitHub Actions OIDC issuer
-	JWKSURL  string            `yaml:"jwks_url"`  // 默认 issuer + /.well-known/jwks
-	Audience string            `yaml:"audience"`  // token 的 aud 必须等于它
-	MaxBytes int64             `yaml:"max_bytes"` // 全局上传上限，默认 256 MiB
-	Targets  map[string]Target `yaml:"targets"`   // 目标名 -> 配置（URL /deploy/<目标名>）
+	Listen   string                `yaml:"listen"`    // 默认 0.0.0.0:9105
+	Issuer   string                `yaml:"issuer"`    // 默认 GitHub Actions OIDC issuer
+	JWKSURL  string                `yaml:"jwks_url"`  // 默认 issuer + /.well-known/jwks
+	Audience string                `yaml:"audience"`  // token 的 aud 必须等于它（= action 的 server 主机名）
+	MaxBytes int64                 `yaml:"max_bytes"` // 全局上传上限，默认 256 MiB
+	Targets  map[string]TargetList `yaml:"targets"`   // key = GitHub 仓库 owner/name，路由键 = token 的 repository claim
 }
 
-var namePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 // LoadConfig 读取并校验配置；字符串字段支持 ${ENV} 展开。
 func LoadConfig(path string) (*Config, error) {
@@ -64,25 +83,27 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, errors.New("config: targets 不能为空")
 	}
 
-	for name, t := range c.Targets {
-		if !namePattern.MatchString(name) {
-			return nil, fmt.Errorf("config: 目标名 %q 含非法字符（仅 [A-Za-z0-9_-]）", name)
+	for repo, rules := range c.Targets {
+		if !repoPattern.MatchString(repo) {
+			return nil, fmt.Errorf("config: targets 的 key %q 不是 owner/name 形式的仓库名", repo)
 		}
-		t.Target = expandEnv(t.Target)
-		t.Hook = expandEnv(t.Hook)
-		if t.Repository == "" {
-			return nil, fmt.Errorf("config: target %q 缺少 repository", name)
+		if len(rules) == 0 {
+			return nil, fmt.Errorf("config: 仓库 %q 没有任何落点规则", repo)
 		}
-		if !filepath.IsAbs(t.Target) {
-			return nil, fmt.Errorf("config: target %q 的 target 必须是绝对路径", name)
+		for i, t := range rules {
+			t.Target = expandEnv(t.Target)
+			t.Hook = expandEnv(t.Hook)
+			if !filepath.IsAbs(t.Target) {
+				return nil, fmt.Errorf("config: 仓库 %q 第 %d 条规则的 target 必须是绝对路径", repo, i+1)
+			}
+			if len(t.Refs) == 0 {
+				t.Refs = []string{"refs/heads/main"}
+			}
+			if len(t.Events) == 0 {
+				t.Events = []string{"push", "workflow_dispatch", "release"}
+			}
+			rules[i] = t
 		}
-		if len(t.Refs) == 0 {
-			t.Refs = []string{"refs/heads/main"}
-		}
-		if len(t.Events) == 0 {
-			t.Events = []string{"push", "workflow_dispatch", "release"}
-		}
-		c.Targets[name] = t
 	}
 	return &c, nil
 }

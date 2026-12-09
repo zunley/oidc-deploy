@@ -1,47 +1,41 @@
 name: oidc-deploy
 description: |
-  把打包好的制品经 GitHub OIDC 验票推送到部署端点（零长期密钥、不开 SSH）。
-  只封装「推送」这一步，构建和打包由调用方自己完成。
+  把打包好的制品经 GitHub OIDC 验票推送到部署服务（零长期密钥、不开 SSH）。
+  只封装「推送」这一步，构建和打包由调用方自己完成；
+  制品落到哪由服务端按 token 里的 repository 自动路由。
   用法（仓库需授予 id-token: write）：
     - uses: zunley/oidc-deploy@v1
       with:
-        target: <deploy.yml 里的目标名>
+        server: oidc.merore.com
         file: dist.tgz
 inputs:
-  target:
-    description: deploy.yml 里的目标名（POST /deploy/<target>）
+  server:
+    description: 部署服务地址（oidc 服务，如 oidc.merore.com）
     required: true
   file:
     description: 打包好的制品（tar.gz）
     required: true
-  url:
-    description: 部署端点地址
-    required: false
-    default: https://oidc.merore.com
-  audience:
-    description: OIDC token 的 audience，须与服务端 deploy.yml 一致
-    required: false
-    default: oidc.merore.com
 runs:
   using: composite
   steps:
     - name: 推送制品
       shell: bash
       env:
-        TARGET: ${{ inputs.target }}
+        SERVER: ${{ inputs.server }}
         FILE: ${{ inputs.file }}
-        ENDPOINT: ${{ inputs.url }}
-        AUDIENCE: ${{ inputs.audience }}
       run: |
         set -euo pipefail
+        SERVER="${SERVER#https://}"
+        SERVER="${SERVER#http://}"
+        [ -n "$SERVER" ] || { echo "::error::server 不能为空"; exit 1; }
         [ -f "$FILE" ] || { echo "::error::制品不存在: $FILE"; exit 1; }
 
         # 通行证：GitHub 现签的 OIDC JWT（仓库/分支/run 信息都在里面，5 分钟过期）
         TOKEN=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r .value)
+          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$SERVER" | jq -r .value)
 
         # 通行证（头部）和制品（请求体）同一个请求送出
-        curl -sS --fail-with-body -X POST "$ENDPOINT/deploy/$TARGET" \
+        curl -sS --fail-with-body -X POST "https://$SERVER/deploy" \
           -H "Authorization: Bearer $TOKEN" \
           --data-binary @"$FILE"
         echo

@@ -4,14 +4,13 @@
 listen: "0.0.0.0:9105"
 issuer: "https://token.actions.githubusercontent.com"
 jwks_url: ""                    # 留空 = issuer + /.well-known/jwks
-audience: "oidc.merore.com"     # 必须与 workflow 申请 token 时的 audience 一致
+audience: "oidc.merore.com"     # 须与 action 的 server 主机名一致
 max_bytes: 268435456            # 全局上传上限 256 MiB
 
-# 目标名 = POST https://oidc.merore.com/deploy/<目标名>
+# key = GitHub 仓库 owner/name；服务端按 token 的 repository claim 自动路由，无需调用方传目标名。
 targets:
   # 示例：本服务自身的 GitHub 构建产物（.github/workflows/deploy.yml 用的就这个）
-  oidc:
-    repository: zunley/oidc-deploy             # GitHub 仓库 owner/name，必须与 token 的 repository 一致
+  zunley/oidc-deploy:
     target: /srv/deploys/oidc           # 制品解压后放这里（目录整体替换）
     refs: ["refs/heads/main", "refs/tags/v*"]
     workflow: "zunley/oidc-deploy/.github/workflows/deploy.yml@**"   # 可选：钉死 workflow，防 pull_request_target 越权
@@ -19,8 +18,13 @@ targets:
     hook: ""                            # 可选，落盘后执行，如 "docker compose up -d"
 
   # 示例：静态博客
-  # blog:
-  #   repository: zunley/blog
+  # zunley/blog:
   #   target: /srv/www/blog
   #   refs: ["refs/heads/main"]
-  #   hook: ""
+
+  # 示例：同一仓库多落点（写成列表，按 ref 取第一条命中的）
+  # sarto/note:
+  #   - target: /srv/note-preview
+  #     refs: ["refs/heads/main"]
+  #   - target: /srv/note-prod
+  #     refs: ["refs/tags/v*"]

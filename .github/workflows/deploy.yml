@@ -5,7 +5,8 @@
 #   或把本文件复制到目标仓库的 .github/workflows/ 下（改 build 步骤即可）。
 # - 全程零长期密钥：id-token: write 让 GitHub 现场签发 5 分钟有效的 OIDC JWT，
 #   本机端点验票后才收包，仓库里不存任何 SSH 密钥/口令。
-# - audience 必须与服务端 deploy.yml 的 audience 一致（oidc.merore.com）。
+# - 推送封装成了 action（zunley/oidc-deploy@v1）：只负责推送，
+#   构建打包自己做；落到哪由服务端按 token 里的 repository 自动路由。
 name: build-and-deploy
 
 on:
@@ -38,7 +39,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: 构建
+      - name: 构建打包
         run: |
           CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/oidc-deploy .
           tar czf dist.tgz -C dist .
@@ -50,11 +51,8 @@ jobs:
           path: dist.tgz
           retention-days: 30
 
-      # 封装成 action：只负责「推送」（申请 OIDC 通行证 + 上传）。
-      # 构建打包在上面自己做，这里给目标名 + 打包好的文件即可。
-      # 其他仓库同样用法：uses: zunley/oidc-deploy@v1（本仓库内用 ./）
       - name: 部署到本机
-        uses: ./
+        uses: zunley/oidc-deploy@v1
         with:
-          target: oidc
+          server: oidc.merore.com
           file: dist.tgz
