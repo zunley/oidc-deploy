@@ -1,0 +1,66 @@
+# 构建本服务并经 GitHub OIDC 部署到本机（https://oidc.merore.com）。
+#
+# 说明：
+# - GitHub 只识别**仓库根**的 .github/workflows/，本目录需作为独立 GitHub 仓库，
+#   或把本文件复制到目标仓库的 .github/workflows/ 下（改 build 步骤即可）。
+# - 全程零长期密钥：id-token: write 让 GitHub 现场签发 5 分钟有效的 OIDC JWT，
+#   本机端点验票后才收包，仓库里不存任何 SSH 密钥/口令。
+# - audience 必须与服务端 deploy.yml 的 audience 一致（oidc.merore.com）。
+name: build-and-deploy
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # 允许申请 OIDC token
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  build-deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 构建
+        run: |
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/oidc-deploy .
+          tar czf dist.tgz -C dist .
+          sha256sum dist.tgz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oidc-deploy-${{ github.sha }}
+          path: dist.tgz
+          retention-days: 30
+
+      # 通行证和制品在同一个请求里送出去：
+      #   头部 = GitHub 现签的 OIDC JWT（仓库/分支/run 信息都在里面，5 分钟过期）
+      #   请求体 = tar.gz 制品
+      - name: 部署到本机
+        run: |
+          set -euo pipefail
+          TOKEN=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=oidc.merore.com" | jq -r .value)
+          curl -sS --fail-with-body -X POST \
+            "https://oidc.merore.com/deploy/oidc" \
+            -H "Authorization: Bearer $TOKEN" \
+            --data-binary @dist.tgz
+          echo
+          echo "deployed ${GITHUB_SHA} (${GITHUB_REF})"

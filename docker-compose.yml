@@ -1,0 +1,28 @@
+services:
+  oidc-deploy:
+    build:
+      context: .
+      network: host          # 构建期走宿主本地代理（127.0.0.1）时必需
+      args:                  # 从宿主环境透传，未设置则直连
+        - http_proxy
+        - https_proxy
+        - no_proxy
+        - HTTP_PROXY
+        - HTTPS_PROXY
+        - NO_PROXY
+    container_name: oidc-deploy
+    restart: unless-stopped
+    network_mode: host       # 127.0.0.1:9105 直听；JWKS 出网同样走宿主代理
+    environment:             # 从宿主环境透传，未设置则直连
+      - http_proxy
+      - https_proxy
+      - no_proxy
+      - HTTP_PROXY
+      - HTTPS_PROXY
+      - NO_PROXY
+    volumes:
+      - ./deploy.yml:/app/deploy.yml:ro
+      - /srv:/srv                 # 制品落盘根（deploy.yml 里的 target 都应在其下）
+      # hook 需要操作宿主 docker（如 docker compose up -d）时才打开下一行。
+      # docker.sock 等价宿主 root 权限，谨慎评估后再挂：
+      # - /var/run/docker.sock:/var/run/docker.sock
